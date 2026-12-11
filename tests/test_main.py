@@ -1,7 +1,7 @@
 import subprocess
 import threading
 import webbrowser
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -88,8 +88,105 @@ def test_scheduler_enabled_starts_thread(monkeypatch, cfg):
     # far-future next update so the daemon thread just sleeps harmlessly
     monkeypatch.setattr(pub, "now_pt", lambda: datetime(2026, 1, 1))
     monkeypatch.setattr(pub, "next_update_pt", lambda now=None: datetime(2100, 1, 1))
+    monkeypatch.setattr(main_mod, "_confluence_host", lambda c: None)   # don't read real creds
     main_mod._start_confluence_scheduler(cfg)                     # both targets enabled by default
     assert any(t.name == "confluence-scheduler" for t in threading.enumerate())
+
+
+# ---------------- auto-publish: wait for the network, retry failures ----------------
+class _Clock:
+    """Fake wall clock: sleep() moves now() forward."""
+
+    def __init__(self, start=datetime(2026, 12, 11, 12, 0)):
+        self.t, self.slept = start, []
+
+    def now(self):
+        return self.t
+
+    def sleep(self, s):
+        self.slept.append(s)
+        self.t += timedelta(seconds=s)
+
+
+def _job(outcomes, clock, calls):
+    """A publisher returning the next outcome per call (an Exception is raised)."""
+    it = iter(outcomes)
+
+    def fn(cfg):
+        calls.append(clock.now())
+        out = next(it)
+        if isinstance(out, Exception):
+            raise out
+        return out
+    return fn
+
+
+def _run(jobs, clock, *, until_min=12 * 60, online=lambda host: True):
+    main_mod._publish_when_online(None, jobs, until=clock.now() + timedelta(minutes=until_min),
+                                  host="site", now=clock.now, sleep=clock.sleep, online=online)
+
+
+def test_publish_waits_for_the_network(capsys):
+    clock, calls, up = _Clock(), [], iter([False, False, False, True])
+    _run([("lustre", _job([{"ok": True}], clock, calls))], clock, online=lambda host: next(up))
+    assert calls == [datetime(2026, 12, 11, 12, 3)] and clock.slept == [60, 60, 60]   # DarkWake: no attempt
+    assert "[confluence:lustre] auto-publish 2026-12-11 12:03 : ok" in capsys.readouterr().out
+
+
+def test_publish_retries_only_the_failed_publisher(capsys):
+    clock, lustre, emf = _Clock(), [], []
+    dns = {"ok": False, "error": "GET x failed: <urlopen error [Errno 8] nodename nor servname provided>"}
+    _run([("lustre", _job([dns, {"ok": True}], clock, lustre)),
+          ("emf", _job([{"ok": True}], clock, emf))], clock)
+    assert lustre == [datetime(2026, 12, 11, 12, 0), datetime(2026, 12, 11, 12, 2)] and len(emf) == 1
+    out = capsys.readouterr().out
+    assert "nodename nor servname provided> (retry in 2 min)" in out and out.count(": ok") == 2
+
+
+def test_publish_retries_stop_at_the_next_slot(capsys):
+    clock, calls = _Clock(), []
+    _run([("emf", _job([{"ok": False, "results": [{"ok": False}]}] * 3, clock, calls))], clock, until_min=5)
+    assert len(calls) == 2                                          # at 12:00 and 12:02; 12:12 is past 12:05
+    out = capsys.readouterr().out
+    assert "(retry in 2 min)" in out and "(no more retries before the next slot)" in out
+
+
+def test_publish_gives_up_after_the_last_retry(capsys):
+    clock, calls = _Clock(), []
+    _run([("lustre", _job([RuntimeError("boom")] * 9, clock, calls))], clock)
+    assert len(calls) == 1 + len(main_mod._RETRY_MIN)              # exceptions count as failures
+    captured = capsys.readouterr()
+    assert "RuntimeError: boom" in captured.err
+    assert captured.out.count("FAILED exception") == 5 and "(no more retries before the next slot)" in captured.out
+
+
+def test_online(monkeypatch):
+    assert main_mod._online(None) is True                           # unknown host: let the publish report it
+
+    class _Conn:
+        def close(self):
+            pass
+    monkeypatch.setattr(main_mod.socket, "create_connection", lambda addr, timeout: _Conn())
+    assert main_mod._online("site") is True
+
+    def refuse(addr, timeout):
+        raise OSError("nodename nor servname provided")
+    monkeypatch.setattr(main_mod.socket, "create_connection", refuse)
+    assert main_mod._online("site") is False
+
+
+def test_confluence_host(monkeypatch, cfg):
+    from lustre_reporter.sources import atlassian
+    cfg.confluence = {"site": "https://wiki.example.net/"}
+    assert main_mod._confluence_host(cfg) == "wiki.example.net"
+    cfg.confluence = {}
+    monkeypatch.setattr(atlassian, "cloud_creds", lambda: ("https://ime.example.net", "e", "t"))
+    assert main_mod._confluence_host(cfg) == "ime.example.net"
+
+    def missing():
+        raise atlassian.AtlassianError("no creds")
+    monkeypatch.setattr(atlassian, "cloud_creds", missing)
+    assert main_mod._confluence_host(cfg) is None
 
 
 # ---------------- slack scheduler ----------------

@@ -6,11 +6,13 @@ import argparse
 import json
 import os
 import shutil
+import socket
 import ssl
 import subprocess
 import sys
 import tempfile
 import traceback
+from datetime import timedelta
 from pathlib import Path
 
 from .config import load_config
@@ -80,6 +82,70 @@ def _wait_s(due, now) -> float:
     return max(min((due - now).total_seconds(), _POLL_S), 1)
 
 
+# A Mac that sleeps through a slot runs it the moment it wakes, often in a few
+# seconds of DarkWake with no network: every page failed on DNS and the slot
+# was lost until the next one. So wait until the site is reachable, and retry
+# a publisher that failed after these many minutes, never past the next slot.
+_RETRY_MIN = (2, 10, 30, 60)
+
+
+def _confluence_host(cfg) -> str | None:
+    """Host of the Atlassian site the publishers write to, or None if unknown."""
+    from urllib.parse import urlparse
+
+    from .sources import atlassian
+    site = (getattr(cfg, "confluence", None) or {}).get("site")
+    try:
+        site = site or atlassian.cloud_creds()[0]
+    except atlassian.AtlassianError:
+        return None
+    return urlparse(site).hostname
+
+
+def _online(host: str | None, timeout: float = 5) -> bool:
+    """True when ``host`` takes a TCP connection on 443 (or no host is known)."""
+    if not host:
+        return True
+    try:
+        socket.create_connection((host, 443), timeout=timeout).close()
+        return True
+    except OSError:
+        return False
+
+
+def _publish_one(cfg, label: str, fn, now, note: str) -> bool:
+    """Run one publisher and log the outcome; True when every page published."""
+    try:
+        res = fn(cfg)
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
+        res = {"ok": False, "error": "exception (traceback in the error log)"}
+    ok = bool(res.get("ok"))
+    print(f"[confluence:{label}] auto-publish {now():%Y-%m-%d %H:%M %Z}: "
+          f"{'ok' if ok else 'FAILED ' + str(res.get('error') or res.get('results')) + note}", flush=True)
+    return ok
+
+
+def _publish_when_online(cfg, jobs: list, *, until, host: str | None, now, sleep,
+                         online=_online) -> None:
+    """Run each (label, publish fn) once ``host`` is reachable, then retry the
+    failed ones after _RETRY_MIN minutes. Retries stop at ``until`` (the next
+    slot, which publishes anyway); the first run waits as long as it takes."""
+    delays = (0, *_RETRY_MIN)
+    for attempt, minutes in enumerate(delays):
+        due = now() + timedelta(minutes=minutes)
+        while now() < due or not online(host):
+            if attempt and now() >= until:
+                return
+            sleep(_wait_s(due, now()) if now() < due else _POLL_S)
+        nxt = delays[attempt + 1] if attempt + 1 < len(delays) else None
+        note = (f" (retry in {nxt} min)" if nxt and now() + timedelta(minutes=nxt) < until
+                else " (no more retries before the next slot)")
+        jobs = [(label, fn) for label, fn in jobs if not _publish_one(cfg, label, fn, now, note)]
+        if not jobs:
+            return
+
+
 def _confluence_targets(cfg) -> list:
     """(label, publish_all fn) for each enabled Confluence publisher (Lustre, EMF)."""
     from . import emf_publish, publish
@@ -101,20 +167,15 @@ def _start_confluence_scheduler(cfg) -> None:
     import threading
     import time
     from . import publish
+    host = _confluence_host(cfg)
 
     def loop() -> None:  # pragma: no cover - infinite background scheduler loop
         while True:
             due = publish.next_update_pt()
             while publish.now_pt() < due:
                 time.sleep(_wait_s(due, publish.now_pt()))
-            for label, fn in targets:
-                try:
-                    res = fn(cfg)
-                    print(f"[confluence:{label}] auto-publish {publish.now_pt():%Y-%m-%d %H:%M %Z}: "
-                          f"{'ok' if res.get('ok') else 'FAILED ' + str(res.get('error') or res.get('results'))}",
-                          flush=True)
-                except Exception:  # noqa: BLE001
-                    traceback.print_exc()
+            _publish_when_online(cfg, targets, until=publish.next_update_pt(due), host=host,
+                                 now=publish.now_pt, sleep=time.sleep)
 
     threading.Thread(target=loop, name="confluence-scheduler", daemon=True).start()
     labels = ", ".join(label for label, _ in targets)
