@@ -50,9 +50,26 @@ def test_releases(monkeypatch):
     assert github.releases("o/r").ok
 
 
-def test_compare(monkeypatch):
-    monkeypatch.setattr(github, "run_json", lambda tool, args, timeout=90: _ok({"total": 3, "commits": []}))
-    assert github.compare("o/r", "a", "b").data["total"] == 3
+def test_compare_paginates_past_250(monkeypatch):
+    # unpaged, GitHub returns only the newest 250 commits; every page must be read
+    paths = []
+
+    def fake(tool, args, timeout=90):
+        paths.append(args[1])
+        page = int(args[1].rsplit("page=", 1)[1])
+        return _ok({"total": 328, "commits": [{"sha": f"{page}-{n}"} for n in range(100 if page < 4 else 28)]})
+    monkeypatch.setattr(github, "run_json", fake)
+    r = github.compare("o/r", "a", "b")
+    assert r.ok and r.data["total"] == 328 and len(r.data["commits"]) == 328
+    assert r.data["commits"][0]["sha"] == "1-0" and r.data["commits"][-1]["sha"] == "4-27"   # oldest first
+    assert paths[0] == "repos/o/r/compare/a...b?per_page=100&page=1" and len(paths) == 4
+
+
+def test_compare_error_and_max_pages(monkeypatch):
+    monkeypatch.setattr(github, "run_json", lambda tool, args, timeout=90: _err("HTTP 404"))
+    assert not github.compare("o/r", "a", "b").ok
+    monkeypatch.setattr(github, "run_json", lambda tool, args, timeout=90: _ok({"total": 9, "commits": [{}]}))
+    assert len(github.compare("o/r", "a", "b", per_page=1, max_pages=3).data["commits"]) == 3
 
 
 def test_run(monkeypatch):
@@ -86,7 +103,15 @@ def test_failed_log(monkeypatch):
     monkeypatch.setattr(github, "run_text", lambda tool, args, timeout=90: (seen.update(a=args, t=timeout),
                                                                             _ok("log"))[1])
     assert github.failed_log("o/r", 7).data == "log"
-    assert seen["a"] == ["run", "view", "--job", "7", "--log-failed", "-R", "o/r"] and seen["t"] == 180
+    assert seen["a"] == ["api", "--allow-escape-sequences", "repos/o/r/actions/jobs/7/logs"] and seen["t"] == 180
+
+
+def test_failure_notes(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(github, "run_json",
+                        lambda tool, args, timeout=90: (seen.update(a=args), _ok(["runner lost"]))[1])
+    assert github.failure_notes("o/r", 7).data == ["runner lost"]
+    assert seen["a"][:2] == ["api", "repos/o/r/check-runs/7/annotations"] and "failure" in seen["a"][3]
 
 
 def test_default_branch(monkeypatch):
@@ -101,6 +126,7 @@ def test_open_prs(monkeypatch):
     monkeypatch.setattr(github, "run_json",
                         lambda tool, args, timeout=90: (seen.update(a=args), _ok([{"number": 1}]))[1])
     assert github.open_prs("o/r").ok and "pr" in seen["a"] and "list" in seen["a"]
+    assert seen["a"][seen["a"].index("--limit") + 1] == "2000"      # 100 dropped most of EMF's open PRs
 
 
 def test_parse_commit_skips_plumbing():

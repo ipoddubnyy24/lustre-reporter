@@ -119,8 +119,10 @@ def analyze_run(cfg, run_id: int, *, refresh: bool = False) -> dict:
     rows = []
     for j, lres in zip(jobs, logs):
         parsed = emf_failure.parse_log(lres.data) if lres.ok else None
+        notes = None if lres.ok else github.failure_notes(repo, j["id"])
         rows.append({**j, "signature": emf_failure.signature(j.get("name"), j.get("failed_steps") or []),
                      "parsed": parsed, "log_error": None if lres.ok else lres.error,
+                     "notes": notes.data if notes and notes.ok else [],
                      "category": emf_failure.classify(parsed) if parsed else None})
 
     day = str(run.get("created_at") or "")[:10]

@@ -1,8 +1,9 @@
 from lustre_reporter.analysis import emf_failure as ef
 
 
-def _log(*messages, job="nightly / job (rocky)", step="UNKNOWN STEP"):
-    return "\n".join(f"{job}\t{step}\t2026-10-27T12:23:15.2437541Z {m}" for m in messages)
+def _log(*messages):
+    """A job log as the job-logs API returns it: timestamped lines."""
+    return "\n".join(f"2026-10-27T12:23:15.2437541Z {m}" for m in messages)
 
 
 LOG = _log(
@@ -31,6 +32,11 @@ def test_parse_log_finds_action_error_and_context():
     assert p["excerpt"] == ["Waiting for stonith-co-es-pm-155  (×4)",                    # colours stripped, folded
                             "Error occurred: Operation for resource stonith-co-es-pm-155 exceeds timeout."]
     assert p["key_lines"] == ["Error occurred: Operation for resource stonith-co-es-pm-155 exceeds timeout."]
+
+
+def test_parse_log_keeps_tabs_inside_a_line():
+    p = ef.parse_log(_log("test_mount\tFAILED\t(3.2s)", "##[error]Process completed with exit code 1."))
+    assert p["excerpt"] == ["test_mount\tFAILED\t(3.2s)"]
 
 
 def test_parse_log_without_error_marker_or_exit_code():
@@ -133,9 +139,14 @@ def test_markdown_job_sections_and_pattern_edges():
                                  "excerpt": ["only ```fence``` line"]}, category=None,
                          signature="other › x"),
                     _job(parsed={"actions": [], "error": "first line", "exit_code": None, "key_lines": [],
-                                 "excerpt": []}, category=None)],          # error with nothing before it
+                                 "excerpt": []}, category=None),           # error with nothing before it
+                    _job(name="iso (rhel)", log_error="gh: HTTP 404", parsed=None, category=None,
+                         notes=["The self-hosted runner lost communication with the server."])],
               reasons=[{"signature": "nightly / job › Run setup", "count": 12, "runs": others}])
     assert "The failed-step log could not be downloaded: error connecting to blob" in md
+    assert "failure annotation" not in md.split("### 2.")[0]            # no notes: no annotation block
+    assert "GitHub's failure annotation for the job:\n\n```text\nThe self-hosted runner lost" in md
+    assert "**iso (rhel)** failed at *Run setup*: `The self-hosted runner lost" in md   # summary uses it
     assert "No `##[error]` line was found" in md and "- **Failed step:** (none reported)" in md
     assert "only '''fence''' line" in md and "Error lines before the failure" not in md.split("### 3.")[1]
     assert "and 2 more" in md                                           # 10 others (not run 9), 8 listed

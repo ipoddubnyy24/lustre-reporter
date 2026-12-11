@@ -4,7 +4,7 @@ Pure functions over GitHub data, so the collectors stay thin and testable:
 - ``signature``: a failure's job (matrix values dropped) and first failed step,
   the key used to spot the same failure across runs
 - ``parse_log``: the failing action, the error line and the lines before it,
-  from ``gh run view --log-failed`` output
+  from a failed job's log
 - ``classify``: a keyword guess at the kind of failure (labelled as a guess)
 - ``common_reasons``: signatures ranked by how many failed runs hit them
 - ``markdown``: the analysis document for one run
@@ -51,8 +51,8 @@ def signature(job_name: str | None, failed_steps: list[str]) -> str:
 
 
 def _clean(raw: str) -> str:
-    """One log line without its 'job<TAB>step<TAB>' prefix, timestamp and colours."""
-    return _ANSI.sub("", _TS.sub("", raw.split("\t", 2)[-1])).rstrip()
+    """One log line without its timestamp and colours."""
+    return _ANSI.sub("", _TS.sub("", raw)).rstrip()
 
 
 def _collapse(lines: list[str]) -> list[str]:
@@ -66,7 +66,7 @@ def _collapse(lines: list[str]) -> list[str]:
 
 
 def parse_log(text: str | None) -> dict:
-    """{actions, error, exit_code, key_lines, excerpt} from failed-step log text.
+    """{actions, error, exit_code, key_lines, excerpt} from a failed job's log text.
 
     ``actions`` are the composite-action steps that ended in failure, innermost
     first. ``key_lines`` (error-looking lines) and ``excerpt`` come from the
@@ -155,7 +155,10 @@ def _job_section(n: int, j: dict) -> list[str]:
         out.append(f"- **Likely category:** {j['category']} (keyword guess, check the log)")
     out += [f"- **Job log:** [open on GitHub]({j.get('url')})", ""]
     if j.get("log_error"):
-        return out + [f"The failed-step log could not be downloaded: {j['log_error']}", ""]
+        out += [f"The failed-step log could not be downloaded: {j['log_error']}", ""]
+        if j.get("notes"):
+            out += ["GitHub's failure annotation for the job:", "", *_block(j["notes"])]
+        return out
     if p and p.get("error") is None:
         return out + ["No `##[error]` line was found in the failed-step log.", ""]
     if p and p.get("key_lines"):
@@ -169,7 +172,7 @@ def markdown(a: dict) -> str:
     """The analysis document for one failed run (GitHub-flavoured Markdown).
 
     ``a``: repo, workflow, window_days, run, jobs (each with signature, parsed,
-    log_error, category), reasons (common_reasons over the window), failed_total,
+    log_error, notes, category), reasons (common_reasons over the window), failed_total,
     last_success, changes ({total, commits} or {error}), history_error, generated.
     """
     run, repo, jobs = a.get("run") or {}, a.get("repo"), a.get("jobs") or []
@@ -186,7 +189,7 @@ def markdown(a: dict) -> str:
             "## Summary", ""]
     for j in jobs:
         p = j.get("parsed") or {}
-        line = (p.get("key_lines") or p.get("excerpt") or [None])[-1]
+        line = (p.get("key_lines") or p.get("excerpt") or j.get("notes") or [None])[-1]
         cat = f" ({j['category']}, keyword guess)" if j.get("category") else ""
         where = (j.get("failed_steps") or ["(no failed step reported)"])[0]
         out.append(f"- **{j.get('name')}** failed at *{where}*{cat}"

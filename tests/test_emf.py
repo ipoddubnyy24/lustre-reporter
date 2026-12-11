@@ -204,10 +204,10 @@ RUNS = [
 ]
 JOBS = {3: [{"id": 30, "name": "smoke (a) / provision", "url": "j30", "failed_steps": ["upgrade", "SOS"]}],
         1: [{"id": 10, "name": "smoke (b) / provision", "url": "j10", "failed_steps": ["upgrade"]}]}
-LOGTEXT = "j\ts\t2026-10-27T01:00:00Z Waiting for stonith\nj\ts\t2026-10-27T01:00:01Z ##[error]Process completed with exit code 1."
+LOGTEXT = "2026-10-27T01:00:00Z Waiting for stonith\n2026-10-27T01:00:01Z ##[error]Process completed with exit code 1."
 
 
-def _wire(monkeypatch, *, runs=RUNS, run=None, logs=None, compare=None):
+def _wire(monkeypatch, *, runs=RUNS, run=None, logs=None, compare=None, notes=None):
     calls = {"jobs": [], "window": [], "run": 0, "compare": 0}
 
     def wf(repo, workflow, *, since=None, until=None, **k):
@@ -229,6 +229,8 @@ def _wire(monkeypatch, *, runs=RUNS, run=None, logs=None, compare=None):
     monkeypatch.setattr(emf.github, "failed_jobs", fj)
     monkeypatch.setattr(emf.github, "run", rn)
     monkeypatch.setattr(emf.github, "failed_log", lambda repo, jid: (logs or {}).get(jid, okt(LOGTEXT)))
+    monkeypatch.setattr(emf.github, "failure_notes",
+                        lambda repo, jid: notes or okt(["The self-hosted runner lost communication with the server."]))
     monkeypatch.setattr(emf.github, "compare", cmp)
     return calls
 
@@ -275,9 +277,17 @@ def test_analyze_run_incomplete_is_not_kept(monkeypatch):
     r = emf.analyze_run(_cfg(), 3)
     assert r["ok"] and not r["complete"]
     assert "could not be downloaded: blob unreachable" in r["markdown"]
+    assert "lost communication with the server" in r["markdown"]       # the job's annotation says why
     assert "Changes could not be listed: HTTP 500" in r["markdown"]
     emf.analyze_run(_cfg(), 3)
     assert calls["run"] == 2                                          # not kept: fetched again
+
+
+def test_analyze_run_log_and_notes_both_missing(monkeypatch):
+    _wire(monkeypatch, logs={30: ToolResult(ok=False, data=None, error="gh: HTTP 404")},
+          notes=ToolResult(ok=False, data=None, error="HTTP 502"))
+    md = emf.analyze_run(_cfg(), 3)["markdown"]
+    assert "could not be downloaded: gh: HTTP 404" in md and "failure annotation" not in md
 
 
 def test_analyze_run_history_error_and_same_commit(monkeypatch):

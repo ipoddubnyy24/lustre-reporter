@@ -95,9 +95,23 @@ def failed_jobs(repo: str, run_id: int, *, per_page: int = 30, max_pages: int = 
 
 
 def failed_log(repo: str, job_id: int) -> ToolResult:
-    """Log of a job's failed steps (``gh run view --log-failed``) as text."""
-    return run_text(_GH, ["run", "view", "--job", str(job_id), "--log-failed", "-R", repo],
-                    timeout=180)
+    """One job's whole log as text, from the job-logs API.
+
+    Not ``gh run view --log-failed``: it downloads the whole run's log zip into
+    a cache that every call for that run shares, so parallel calls broke each
+    other's download, and it reported "log not found" for matrix jobs it could
+    not match in the zip. ``gh api`` refuses to print the log's ANSI colours
+    unless ``--allow-escape-sequences`` is given.
+    """
+    return run_text(_GH, ["api", "--allow-escape-sequences",
+                          f"repos/{repo}/actions/jobs/{job_id}/logs"], timeout=180)
+
+
+def failure_notes(repo: str, job_id: int) -> ToolResult:
+    """A job's failure annotations: [message]. They give the reason when GitHub
+    kept no log (HTTP 404), e.g. a self-hosted runner that lost contact."""
+    return _api(f"repos/{repo}/check-runs/{job_id}/annotations",
+                '[.[] | select(.annotation_level == "failure") | .message]')
 
 
 def releases(repo: str, *, limit: int = 40) -> ToolResult:
@@ -111,16 +125,35 @@ def default_branch(repo: str) -> ToolResult:
     return _api(f"repos/{repo}", "{name: .default_branch}")
 
 
-def compare(repo: str, base: str, head: str) -> ToolResult:
-    """`base...head` commits: {total, commits: [{sha, message, author, date, url}]}."""
+def compare(repo: str, base: str, head: str, *, per_page: int = 100,
+            max_pages: int = 50) -> ToolResult:
+    """`base...head` commits, oldest first: {total, commits: [{sha, message, author, date, url}]}.
+
+    Paginated: without ``page`` GitHub returns only the newest 250 commits, so
+    a longer range silently lost its oldest ones.
+    """
     jq = ('{total: .total_commits, commits: [.commits[] | {sha: .sha[0:12], '
           'message: .commit.message, author: .commit.author.name, '
           'date: .commit.committer.date, url: .html_url}]}')
-    return _api(f"repos/{repo}/compare/{base}...{head}", jq)
+    total, commits = None, []
+    for page in range(1, max_pages + 1):
+        res = _api(f"repos/{repo}/compare/{base}...{head}?per_page={per_page}&page={page}", jq)
+        if not res.ok:
+            return res
+        total = res.data.get("total")
+        rows = res.data.get("commits") or []
+        commits.extend(rows)
+        if len(rows) < per_page:          # last page reached
+            break
+    return ToolResult(ok=True, data={"total": total, "commits": commits})
 
 
-def open_prs(repo: str, *, limit: int = 100) -> ToolResult:
-    """Open PRs: [{number, title, url, isDraft, headRefName, updatedAt}]."""
+def open_prs(repo: str, *, limit: int = 2000) -> ToolResult:
+    """Open PRs: [{number, title, url, isDraft, headRefName, updatedAt}].
+
+    The limit is only a safety cap: EMF keeps hundreds of PRs open, and a cap
+    of 100 dropped the older ones, so their tickets showed no PR.
+    """
     return run_json(_GH, ["pr", "list", "-R", repo, "--state", "open",
                           "--limit", str(limit),
                           "--json", "number,title,url,isDraft,headRefName,updatedAt"])
