@@ -17,7 +17,7 @@ products via a top-level **Lustre / EMF** switch:
 3. **What should we backport from master?** — patches on master that are missing
    from a branch, *including companion patches that were missed while porting a
    ticket*, cross-referenced with the DDN/EX/LU tickets, with one-click **"ping
-   the branch owner on Teams"** (Li Xi for ES6, Marc-Andre Vef for ES7).
+   the branch owner on Teams"** (Li Xi for ES6, Bobijam Xu for ES7).
 
 **EMF** answers the parallel questions from GitHub + Jira: build stability, what
 landed since the last CalVer release, and — uniquely — a **risk-weighted forecast
@@ -245,7 +245,7 @@ uses different job names.
 
 ## The Teams ping
 
-On a backport candidate, **Ping Li Xi** (ES6) / **Ping Marc-Andre Vef** (ES7)
+On a backport candidate, **Ping Li Xi** (ES6) / **Ping Bobijam Xu** (ES7)
 opens a dialog with a short, human-worded message
 ("*please consider this patch for backport to `b_es6_0`* …") plus the patch and
 ticket links. **Open in Teams** launches a Microsoft Teams chat composer to that

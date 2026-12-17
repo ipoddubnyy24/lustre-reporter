@@ -83,8 +83,8 @@ class Config:
                 gerrit_project="ex/lustre-release",
                 gerrit_branch="b_es7_0",
                 maloo_trigger_job="lustre-b_es7_0",
-                ping_name="Marc-Andre Vef",
-                ping_email="mvef@ddn.com",
+                ping_name="Bobijam Xu",
+                ping_email="zxu@ddn.com",
                 tag_pattern=r"2\.16\.0-ddn\d+",
             ),
         ]
