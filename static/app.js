@@ -198,7 +198,7 @@ function renderStability() {
     if (!data.ok) {
       out.push(sourceBanner(data, "maloo"));
       out.push(el("div", { class: "card muted small" }, "Trigger job: ", el("code", {}, data.trigger_job || "?"),
-        ". Once Maloo authenticates, this shows the nightly pass-rate trend, per-day drill-down, and the top failing tests."));
+        data.kind === "auth" ? ". Once Maloo authenticates, this shows the nightly pass-rate trend, per-day drill-down, and the top failing tests." : "."));
       return;
     }
     out.push(statsCard(data), trendCard(data), failuresCard(b), sessionsCard(data.sessions));
